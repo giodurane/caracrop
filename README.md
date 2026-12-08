@@ -1,6 +1,9 @@
 # CaraCrop
 
-Interfaz web local para analizar una carpeta de fotos, detectar rostros automáticamente con **OpenCV YuNet (`FaceDetectorYN`)** y aplicar el recorte **`client-photo-crop`** 100% en cliente sin librerías externas, generando imágenes ligeras de **700×600 px (JPEG)**.
+Interfaz web para analizar una carpeta de fotos, detectar rostros automáticamente y aplicar el recorte **`client-photo-crop`** 100% en cliente sin librerías externas, generando imágenes ligeras de **700×600 px (JPEG)**.
+
+- **Demo online (GitHub Pages):** https://giodurane.github.io/caracrop/ *(100% privado en tu navegador con detección facial en WebAssembly, guardado en carpeta o descarga `.zip`)*
+- **Modo servidor local:** ejecuta `python server.py` para usar OpenCV YuNet (`FaceDetectorYN`) y rutas directas del sistema.
 
 ## Características
 

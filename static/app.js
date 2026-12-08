@@ -9,14 +9,23 @@ import {
   computeFaceCropState,
   validateImageFile,
 } from './crop-math.js';
+import { buildZipBlob, dataUrlToUint8Array } from './zip-builder.js';
 
 const DEFAULT_PRESET_ID = '7:6';
+const MEDIAPIPE_BUNDLE_URL =
+  'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.18/vision_bundle.mjs';
+const MEDIAPIPE_WASM_DIR =
+  'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.18/wasm';
+const MEDIAPIPE_FACE_MODEL =
+  'https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite';
 
 // DOM elements
 const themeToggle = document.getElementById('theme-toggle');
 const dropzone = document.getElementById('dropzone');
+const localPathBar = document.getElementById('local-path-bar');
 const folderInput = document.getElementById('folder-input');
 const browseBtn = document.getElementById('browse-btn');
+const browserFolderInput = document.getElementById('browser-folder-input');
 const scanBtn = document.getElementById('scan-btn');
 const recursiveCheck = document.getElementById('recursive-check');
 const outputSubfolderInput = document.getElementById('output-subfolder');
@@ -44,6 +53,7 @@ const statFaces = document.getElementById('stat-faces');
 const statNoFaces = document.getElementById('stat-nofaces');
 const statSkipped = document.getElementById('stat-skipped');
 const saveAllBtn = document.getElementById('save-all-btn');
+const downloadZipBtn = document.getElementById('download-zip-btn');
 const openOutputBtn = document.getElementById('open-output-btn');
 const filterChips = Array.from(document.querySelectorAll('.filter-chip'));
 
@@ -79,6 +89,10 @@ const exportCanvas = document.getElementById('export-canvas');
 
 // App state
 const state = {
+  mode: 'browser', // 'local' (Python OpenCV) | 'browser' (100% client / GitHub Pages)
+  browserDetector: null,
+  browserDetectorPromise: null,
+  dirHandle: null, // FileSystemDirectoryHandle in browser mode
   folder: '',
   outputFolder: '',
   savedOnce: false,
@@ -168,6 +182,67 @@ function readFileAsDataUrl(file) {
   });
 }
 
+function sanitizeStem(filename) {
+  return (
+    String(filename || 'foto')
+      .replace(/\.[^.]+$/, '')
+      .replace(/[<>:"/\\|?*\x00-\x1f]+/g, '_')
+      .trim() || 'foto'
+  );
+}
+
+/* ==================== Browser-side Face Detection (GitHub Pages mode) ==================== */
+
+async function ensureBrowserFaceDetector() {
+  if (state.browserDetector) return state.browserDetector;
+  if (state.browserDetectorPromise) return state.browserDetectorPromise;
+
+  state.browserDetectorPromise = (async () => {
+    const vision = await import(MEDIAPIPE_BUNDLE_URL);
+    const filesetResolver = await vision.FilesetResolver.forVisionTasks(MEDIAPIPE_WASM_DIR);
+    const detector = await vision.FaceDetector.createFromOptions(filesetResolver, {
+      baseOptions: {
+        modelAssetPath: MEDIAPIPE_FACE_MODEL,
+      },
+      runningMode: 'IMAGE',
+      minDetectionConfidence: 0.45,
+    });
+    state.browserDetector = detector;
+    return detector;
+  })();
+
+  return state.browserDetectorPromise;
+}
+
+async function detectFacesInBrowser(imgEl) {
+  try {
+    const detector = await ensureBrowserFaceDetector();
+    const result = detector.detect(imgEl);
+    const detections = result?.detections || [];
+    const faces = detections
+      .map((d) => {
+        const box = d.boundingBox;
+        if (!box) return null;
+        return {
+          x: Math.max(0, box.originX),
+          y: Math.max(0, box.originY),
+          width: box.width,
+          height: box.height,
+          score: d.categories?.[0]?.score ?? 0.85,
+        };
+      })
+      .filter((f) => f && f.width > 0 && f.height > 0);
+
+    faces.sort((a, b) => b.width * b.height * b.score - a.width * a.height * a.score);
+    return faces;
+  } catch (err) {
+    console.warn('Detección facial en navegador no disponible:', err);
+    return [];
+  }
+}
+
+/* ==================== Client-side Canvas Export ==================== */
+
 function exportCroppedDataUrl(imgEl, cropState, viewportWidth, viewportHeight, presetId) {
   const preset = CROP_PRESETS[presetId] || CROP_PRESETS[DEFAULT_PRESET_ID];
   const { sx, sy, sw, sh } = computeSourceCropRect({
@@ -211,8 +286,17 @@ function updateSummary() {
 
   summaryBar.classList.toggle('hidden', total === 0 && skippedCount === 0);
   emptyState.classList.toggle('hidden', total > 0 || skippedCount > 0);
-  saveAllBtn.disabled = total === 0 || !state.folder;
-  openOutputBtn.classList.toggle('hidden', !state.savedOnce || !state.outputFolder);
+
+  const canSaveToFolder =
+    total > 0 && ((state.mode === 'local' && Boolean(state.folder)) || Boolean(state.dirHandle));
+  saveAllBtn.disabled = !canSaveToFolder;
+  saveAllBtn.classList.toggle('hidden', state.mode === 'browser' && !state.dirHandle);
+
+  downloadZipBtn.disabled = total === 0;
+  openOutputBtn.classList.toggle(
+    'hidden',
+    state.mode !== 'local' || !state.savedOnce || !state.outputFolder
+  );
 
   if (skippedCount > 0) {
     skippedPanel.classList.remove('hidden');
@@ -315,7 +399,7 @@ function renderGrid() {
 
 function downloadSingleItem(item) {
   const preset = CROP_PRESETS[item.presetId] || CROP_PRESETS[DEFAULT_PRESET_ID];
-  const baseName = item.filename.replace(/\.[^.]+$/, '');
+  const baseName = sanitizeStem(item.filename);
   const a = document.createElement('a');
   a.href = item.dataUrl;
   a.download = `${baseName}_${preset.outputWidth}x${preset.outputHeight}.jpg`;
@@ -323,8 +407,37 @@ function downloadSingleItem(item) {
   showToast(`Descargada ${baseName}_${preset.outputWidth}x${preset.outputHeight}.jpg`);
 }
 
+function downloadAllAsZip() {
+  if (state.items.length === 0) return;
+  const usedNames = new Set();
+  const zipEntries = state.items.map((item) => {
+    const preset = CROP_PRESETS[item.presetId] || CROP_PRESETS[DEFAULT_PRESET_ID];
+    const stem = sanitizeStem(item.filename);
+    let candidate = `${stem}_${preset.outputWidth}x${preset.outputHeight}.jpg`;
+    let n = 2;
+    while (usedNames.has(candidate.toLowerCase())) {
+      candidate = `${stem}_${n}_${preset.outputWidth}x${preset.outputHeight}.jpg`;
+      n++;
+    }
+    usedNames.add(candidate.toLowerCase());
+    return { name: candidate, data: dataUrlToUint8Array(item.dataUrl) };
+  });
+
+  const blob = buildZipBlob(zipEntries);
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `${outputSubfolderInput.value.trim() || 'recortadas_700x600'}.zip`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+
+  state.savedOnce = true;
+  updateSummary();
+  showToast(`✓ ZIP descargado con ${zipEntries.length} fotos de 700×600 px`);
+}
+
 async function processScannedItem(raw) {
-  const imgEl = await loadImageElement(raw.imageUrl);
+  const imgEl = raw.imgEl || (await loadImageElement(raw.imageUrl));
   const presetId = DEFAULT_PRESET_ID;
   const vp = getViewportSizeForPreset(presetId);
 
@@ -355,6 +468,8 @@ async function processScannedItem(raw) {
   };
 }
 
+/* ==================== Local Server Folder Scan ==================== */
+
 async function scanFolder() {
   const folder = folderInput.value.trim();
   if (!folder) {
@@ -369,7 +484,7 @@ async function scanFolder() {
   setProgress(true, 'Buscando fotos y detectando rostros…', 15);
 
   try {
-    const res = await fetch('/api/scan-folder', {
+    const res = await fetch('./api/scan-folder', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -405,7 +520,7 @@ async function scanFolder() {
       setStatus('No se encontraron imágenes JPG, PNG o WebP válidas en esa carpeta.', 'error');
     } else {
       setStatus(
-        `¡Listo! Se procesaron ${total} ${total === 1 ? 'foto' : 'fotos'} en 700×600 px. Haz clic en cualquiera si quieres retocarla o pulsa "Guardar todas en carpeta".`,
+        `¡Listo! Se procesaron ${total} ${total === 1 ? 'foto' : 'fotos'} en 700×600 px. Haz clic en cualquiera para retocarla o guarda el lote.`,
         'success'
       );
     }
@@ -418,41 +533,86 @@ async function scanFolder() {
   }
 }
 
-async function handleManualFiles(fileList) {
+/* ==================== Browser Folder & File Processing ==================== */
+
+async function collectFilesFromDirHandle(dirHandle, recursive, ignoredSubfolder) {
+  const files = [];
+  for await (const [name, handle] of dirHandle.entries()) {
+    if (handle.kind === 'file') {
+      files.push(await handle.getFile());
+    } else if (handle.kind === 'directory' && recursive && name !== ignoredSubfolder) {
+      const nested = await collectFilesFromDirHandle(handle, recursive, ignoredSubfolder);
+      files.push(...nested);
+    }
+  }
+  return files;
+}
+
+async function processBrowserFiles(fileList, { replaceBatch = false } = {}) {
   const files = Array.from(fileList || []);
   if (files.length === 0) return;
 
-  setStatus('');
-  setProgress(true, `Analizando ${files.length} archivo(s)…`, 10);
+  const ignoredSub = outputSubfolderInput.value.trim() || 'recortadas_700x600';
+  const filteredFiles = files.filter((f) => {
+    const rel = f.webkitRelativePath || '';
+    if (rel && rel.split('/').includes(ignoredSub)) return false;
+    return true;
+  });
 
-  for (let i = 0; i < files.length; i++) {
-    const file = files[i];
-    const pct = ((i + 1) / files.length) * 100;
-    setProgress(true, `Detectando rostros en ${file.name} (${i + 1}/${files.length})…`, pct);
+  if (replaceBatch) {
+    state.items = [];
+    state.skipped = [];
+    state.savedOnce = false;
+  }
+
+  setStatus('');
+  setProgress(true, `Preparando detección facial para ${filteredFiles.length} archivo(s)…`, 8);
+
+  if (state.mode === 'browser') {
+    await ensureBrowserFaceDetector().catch(() => {});
+  }
+
+  for (let i = 0; i < filteredFiles.length; i++) {
+    const file = filteredFiles[i];
+    const pct = 10 + ((i + 1) / Math.max(1, filteredFiles.length)) * 90;
+    setProgress(true, `Analizando ${file.name} (${i + 1}/${filteredFiles.length})…`, pct);
 
     const validation = validateImageFile(file, DEFAULT_MAX_FILE_BYTES);
     if (!validation.valid) {
-      state.skipped.push({ filename: file.name, reason: validation.reason });
+      // Ignore non-image system files silently when scanning folders, but report SVG or unsupported images
+      const ext = (file.name.toLowerCase().match(/(\.[a-z0-9]+)$/) || [])[1] || '';
+      const looksLikeImage =
+        (file.type && file.type.startsWith('image/')) ||
+        ['.svg', '.gif', '.bmp', '.tiff', '.tif', '.heic', '.ico', '.avif'].includes(ext);
+      if (!replaceBatch || looksLikeImage) {
+        state.skipped.push({ filename: file.name, reason: validation.reason });
+      }
       continue;
     }
 
     try {
       const srcDataUrl = await readFileAsDataUrl(file);
-      const detectRes = await fetch('/api/detect-image', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ dataUrl: srcDataUrl }),
-      });
-      const detectData = await detectRes.json();
-      if (!detectRes.ok) {
-        throw new Error(detectData.error || 'Error detectando rostros.');
+      const imgEl = await loadImageElement(srcDataUrl);
+      let faces = [];
+
+      if (state.mode === 'local') {
+        const detectRes = await fetch('./api/detect-image', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ dataUrl: srcDataUrl }),
+        });
+        const detectData = await detectRes.json();
+        if (detectRes.ok) faces = detectData.faces || [];
+      } else {
+        faces = await detectFacesInBrowser(imgEl);
       }
 
       const processed = await processScannedItem({
         id: `local-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
         filename: file.name,
-        faces: detectData.faces || [],
+        faces,
         imageUrl: srcDataUrl,
+        imgEl,
       });
       state.items.push(processed);
     } catch (err) {
@@ -461,20 +621,78 @@ async function handleManualFiles(fileList) {
   }
 
   manualFilesInput.value = '';
+  browserFolderInput.value = '';
   setProgress(false);
   updateSummary();
   renderGrid();
-  showToast('Fotos recortadas a 700×600 px');
+
+  if (state.items.length === 0) {
+    setStatus('No se encontraron imágenes JPG, PNG o WebP válidas.', 'error');
+  } else {
+    setStatus(
+      `¡Listo! ${state.items.length} foto(s) recortadas a 700×600 px. Puedes ajustar cualquiera o descargar el lote.`,
+      'success'
+    );
+  }
 }
 
 async function saveAllCropped() {
-  if (!state.folder || state.items.length === 0) return;
+  if (state.items.length === 0) return;
 
+  // Browser File System Access direct save (Chrome/Edge in GitHub Pages)
+  if (state.mode === 'browser' && state.dirHandle) {
+    saveAllBtn.disabled = true;
+    const subName =
+      (outputSubfolderInput.value.trim() || 'recortadas_700x600').replace(
+        /[<>:"/\\|?*\x00-\x1f]+/g,
+        '_'
+      ) || 'recortadas_700x600';
+
+    try {
+      setProgress(true, `Guardando en ${subName}/…`, 40);
+      const outDir = await state.dirHandle.getDirectoryHandle(subName, { create: true });
+      const usedNames = new Set();
+
+      for (let i = 0; i < state.items.length; i++) {
+        const item = state.items[i];
+        const preset = CROP_PRESETS[item.presetId] || CROP_PRESETS[DEFAULT_PRESET_ID];
+        const stem = sanitizeStem(item.filename);
+        let candidate = `${stem}_${preset.outputWidth}x${preset.outputHeight}.jpg`;
+        let n = 2;
+        while (usedNames.has(candidate.toLowerCase())) {
+          candidate = `${stem}_${n}_${preset.outputWidth}x${preset.outputHeight}.jpg`;
+          n++;
+        }
+        usedNames.add(candidate.toLowerCase());
+
+        const fileHandle = await outDir.getFileHandle(candidate, { create: true });
+        const writable = await fileHandle.createWritable();
+        await writable.write(dataUrlToUint8Array(item.dataUrl));
+        await writable.close();
+        setProgress(true, `Guardando ${i + 1} de ${state.items.length}…`, ((i + 1) / state.items.length) * 100);
+      }
+
+      state.savedOnce = true;
+      setProgress(false);
+      updateSummary();
+      setStatus(`¡Guardadas ${state.items.length} fotos en la subcarpeta "${subName}"!`, 'success');
+      showToast(`✓ ${state.items.length} fotos guardadas en ${subName}/`);
+    } catch (err) {
+      setProgress(false);
+      setStatus(`No se pudo escribir en la carpeta (${err.message}). Puedes usar "Descargar todas (.zip)".`, 'error');
+    } finally {
+      saveAllBtn.disabled = false;
+    }
+    return;
+  }
+
+  // Local Python server batch save
+  if (!state.folder) return;
   saveAllBtn.disabled = true;
   setProgress(true, `Guardando ${state.items.length} fotos en disco…`, 70);
 
   try {
-    const res = await fetch('/api/save-cropped', {
+    const res = await fetch('./api/save-cropped', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -746,7 +964,7 @@ dialogApplyBtn.addEventListener('click', commitModalCrop);
 dropzone.addEventListener('drop', (e) => {
   const files = e.dataTransfer?.files;
   if (files && files.length > 0) {
-    handleManualFiles(files);
+    processBrowserFiles(files, { replaceBatch: false });
   }
 });
 
@@ -759,7 +977,7 @@ filterChips.forEach((chip) => {
   });
 });
 
-// Theme toggle (light default, optional dark)
+// Theme toggle
 function applyTheme(theme) {
   document.documentElement.dataset.theme = theme;
   themeToggle.textContent = theme === 'dark' ? '☀️' : '🌙';
@@ -774,19 +992,48 @@ themeToggle.addEventListener('click', () => {
 
 // Toolbar actions
 browseBtn.addEventListener('click', async () => {
-  browseBtn.disabled = true;
-  try {
-    const res = await fetch('/api/browse-folder', { method: 'POST' });
-    const data = await res.json();
-    if (data.folder) {
-      folderInput.value = data.folder;
-      await scanFolder();
+  if (state.mode === 'local') {
+    browseBtn.disabled = true;
+    try {
+      const res = await fetch('./api/browse-folder', { method: 'POST' });
+      const data = await res.json();
+      if (data.folder) {
+        folderInput.value = data.folder;
+        await scanFolder();
+      }
+    } catch {
+      setStatus('No se pudo abrir el selector nativo. Puedes pegar la ruta manualmente.', 'error');
+    } finally {
+      browseBtn.disabled = false;
     }
-  } catch {
-    setStatus('No se pudo abrir el selector nativo. Puedes pegar la ruta manualmente.', 'error');
-  } finally {
-    browseBtn.disabled = false;
+    return;
   }
+
+  // Online / GitHub Pages mode: use File System Access API if available, else webkitdirectory
+  if (typeof window.showDirectoryPicker === 'function') {
+    try {
+      const dirHandle = await window.showDirectoryPicker({ mode: 'readwrite' });
+      state.dirHandle = dirHandle;
+      const ignoredSub = outputSubfolderInput.value.trim() || 'recortadas_700x600';
+      const files = await collectFilesFromDirHandle(
+        dirHandle,
+        recursiveCheck.checked,
+        ignoredSub
+      );
+      await processBrowserFiles(files, { replaceBatch: true });
+    } catch (err) {
+      if (err && err.name !== 'AbortError') {
+        browserFolderInput.click();
+      }
+    }
+  } else {
+    browserFolderInput.click();
+  }
+});
+
+browserFolderInput.addEventListener('change', (e) => {
+  state.dirHandle = null;
+  processBrowserFiles(e.target.files, { replaceBatch: true });
 });
 
 scanBtn.addEventListener('click', scanFolder);
@@ -808,32 +1055,52 @@ jpegQualityInput.addEventListener('input', () => {
   if (state.items.length > 0) renderGrid();
 });
 
-manualFilesInput.addEventListener('change', (e) => handleManualFiles(e.target.files));
+manualFilesInput.addEventListener('change', (e) =>
+  processBrowserFiles(e.target.files, { replaceBatch: false })
+);
 saveAllBtn.addEventListener('click', saveAllCropped);
+downloadZipBtn.addEventListener('click', downloadAllAsZip);
 
 openOutputBtn.addEventListener('click', async () => {
   if (!state.outputFolder) return;
-  await fetch('/api/open-folder', {
+  await fetch('./api/open-folder', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ folder: state.outputFolder }),
   });
 });
 
-// Health check
+// Boot: auto-detect Local Python server vs Online (GitHub Pages) mode
 (async () => {
-  try {
-    const res = await fetch('/api/health');
-    const data = await res.json();
-    if (data.ok && data.modelReady) {
-      engineStatus.classList.add('ready');
-      engineStatusText.textContent = 'Detector de rostros listo';
-    } else {
-      engineStatus.classList.add('error');
-      engineStatusText.textContent = 'Modelo no encontrado';
+  const isLocalHost =
+    window.location.hostname === '127.0.0.1' || window.location.hostname === 'localhost';
+
+  if (isLocalHost) {
+    try {
+      const res = await fetch('./api/health');
+      const data = await res.json();
+      if (res.ok && data.ok && data.modelReady) {
+        state.mode = 'local';
+        engineStatus.classList.add('ready');
+        engineStatusText.textContent = 'Detector local listo (OpenCV YuNet)';
+        return;
+      }
+    } catch {
+      // Fall through to 100% browser mode
     }
+  }
+
+  // Online / GitHub Pages mode
+  state.mode = 'browser';
+  localPathBar.classList.add('hidden');
+  engineStatusText.textContent = 'Cargando detector en navegador…';
+
+  try {
+    await ensureBrowserFaceDetector();
+    engineStatus.classList.add('ready');
+    engineStatusText.textContent = 'Detector online listo (100% privado)';
   } catch {
     engineStatus.classList.add('error');
-    engineStatusText.textContent = 'Servidor desconectado';
+    engineStatusText.textContent = 'Modo recorte manual (sin detector)';
   }
 })();
