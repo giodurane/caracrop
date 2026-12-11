@@ -3,7 +3,7 @@ CaraCrop local server.
 - Scans a local folder for JPG/PNG/WebP images (rejecting SVG & oversized files).
 - Automatically detects faces using OpenCV FaceDetectorYN (YuNet).
 - Serves EXIF-normalized images so the 100% client-side canvas crop matches face coordinates 1:1.
-- Saves client-exported 700x600 JPEG data URLs into an output subfolder without overwriting originals.
+- Saves client-exported 600x700 JPEG data URLs into an output subfolder without overwriting originals.
 """
 
 from __future__ import annotations
@@ -38,7 +38,7 @@ MIME_BY_EXT = {
     ".webp": "image/webp",
 }
 
-DEFAULT_OUTPUT_SUBFOLDER = "recortadas_700x600"
+DEFAULT_OUTPUT_SUBFOLDER = "recortadas_600x700"
 DEFAULT_MAX_FILE_MB = 15
 
 # Thread-safe token registry for scanned files (prevents arbitrary path traversal)
@@ -408,10 +408,10 @@ class CaraCropHandler(SimpleHTTPRequestHandler):
 
             raw_bytes = base64.b64decode(data_url.split(",", 1)[1])
             stem = sanitize_filename(filename)
-            candidate = f"{stem}_700x600.jpg"
+            candidate = f"{stem}_600x700.jpg"
             counter = 2
             while candidate.lower() in used_names:
-                candidate = f"{stem}_{counter}_700x600.jpg"
+                candidate = f"{stem}_{counter}_600x700.jpg"
                 counter += 1
             used_names.add(candidate.lower())
 

@@ -21,12 +21,12 @@ export const MIN_ZOOM = 1;
 export const MAX_ZOOM = 3;
 
 export const CROP_PRESETS = {
-  '7:6': {
-    id: '7:6',
-    label: '700×600 (7:6 Rostros)',
-    outputWidth: 700,
-    outputHeight: 600,
-    aspectRatio: 7 / 6,
+  '6:7': {
+    id: '6:7',
+    label: '600×700 (6:7 Rostros)',
+    outputWidth: 600,
+    outputHeight: 700,
+    aspectRatio: 6 / 7,
   },
   '5:6': {
     id: '5:6',
@@ -193,7 +193,7 @@ export function computeSourceCropRect({
 
 /**
  * Computes optimal zoom and clamped offsets to automatically focus detected faces
- * inside the target viewport (e.g., 700×600).
+ * inside the target viewport (e.g., 600×700).
  *
  * @param {{
  *   imageWidth: number,

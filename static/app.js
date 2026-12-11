@@ -11,7 +11,7 @@ import {
 } from './crop-math.js';
 import { buildZipBlob, dataUrlToUint8Array } from './zip-builder.js';
 
-const DEFAULT_PRESET_ID = '7:6';
+const DEFAULT_PRESET_ID = '6:7';
 const MEDIAPIPE_BUNDLE_URL =
   'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.18/vision_bundle.mjs';
 const MEDIAPIPE_WASM_DIR =
@@ -105,7 +105,7 @@ const state = {
 const modalState = {
   itemId: null,
   presetId: DEFAULT_PRESET_ID,
-  viewportWidth: 490,
+  viewportWidth: 360,
   viewportHeight: 420,
   zoom: 1,
   offsetX: 0,
@@ -159,7 +159,7 @@ function getJpegQuality() {
 
 function getViewportSizeForPreset(presetId) {
   const preset = CROP_PRESETS[presetId] || CROP_PRESETS[DEFAULT_PRESET_ID];
-  if (preset.id === '7:6') return { width: 490, height: 420 };
+  if (preset.id === '6:7') return { width: 360, height: 420 };
   if (preset.id === '5:6') return { width: 350, height: 420 };
   return { width: 420, height: 420 };
 }
@@ -427,13 +427,13 @@ function downloadAllAsZip() {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = `${outputSubfolderInput.value.trim() || 'recortadas_700x600'}.zip`;
+  a.download = `${outputSubfolderInput.value.trim() || 'recortadas_600x700'}.zip`;
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 4000);
 
   state.savedOnce = true;
   updateSummary();
-  showToast(`✓ ZIP descargado con ${zipEntries.length} fotos de 700×600 px`);
+  showToast(`✓ ZIP descargado con ${zipEntries.length} fotos de 600×700 px`);
 }
 
 async function processScannedItem(raw) {
@@ -490,7 +490,7 @@ async function scanFolder() {
       body: JSON.stringify({
         folder,
         recursive: recursiveCheck.checked,
-        outputSubfolder: outputSubfolderInput.value.trim() || 'recortadas_700x600',
+        outputSubfolder: outputSubfolderInput.value.trim() || 'recortadas_600x700',
         maxFileMb: DEFAULT_MAX_FILE_BYTES / (1024 * 1024),
       }),
     });
@@ -507,7 +507,7 @@ async function scanFolder() {
     const total = (data.items || []).length;
     for (let idx = 0; idx < total; idx++) {
       const pct = 25 + ((idx + 1) / Math.max(1, total)) * 75;
-      setProgress(true, `Recortando foto ${idx + 1} de ${total} a 700×600 px…`, pct);
+      setProgress(true, `Recortando foto ${idx + 1} de ${total} a 600×700 px…`, pct);
       const processed = await processScannedItem(data.items[idx]);
       state.items.push(processed);
     }
@@ -520,7 +520,7 @@ async function scanFolder() {
       setStatus('No se encontraron imágenes JPG, PNG o WebP válidas en esa carpeta.', 'error');
     } else {
       setStatus(
-        `¡Listo! Se procesaron ${total} ${total === 1 ? 'foto' : 'fotos'} en 700×600 px. Haz clic en cualquiera para retocarla o guarda el lote.`,
+        `¡Listo! Se procesaron ${total} ${total === 1 ? 'foto' : 'fotos'} en 600×700 px. Haz clic en cualquiera para retocarla o guarda el lote.`,
         'success'
       );
     }
@@ -552,7 +552,7 @@ async function processBrowserFiles(fileList, { replaceBatch = false } = {}) {
   const files = Array.from(fileList || []);
   if (files.length === 0) return;
 
-  const ignoredSub = outputSubfolderInput.value.trim() || 'recortadas_700x600';
+  const ignoredSub = outputSubfolderInput.value.trim() || 'recortadas_600x700';
   const filteredFiles = files.filter((f) => {
     const rel = f.webkitRelativePath || '';
     if (rel && rel.split('/').includes(ignoredSub)) return false;
@@ -630,7 +630,7 @@ async function processBrowserFiles(fileList, { replaceBatch = false } = {}) {
     setStatus('No se encontraron imágenes JPG, PNG o WebP válidas.', 'error');
   } else {
     setStatus(
-      `¡Listo! ${state.items.length} foto(s) recortadas a 700×600 px. Puedes ajustar cualquiera o descargar el lote.`,
+      `¡Listo! ${state.items.length} foto(s) recortadas a 600×700 px. Puedes ajustar cualquiera o descargar el lote.`,
       'success'
     );
   }
@@ -643,10 +643,10 @@ async function saveAllCropped() {
   if (state.mode === 'browser' && state.dirHandle) {
     saveAllBtn.disabled = true;
     const subName =
-      (outputSubfolderInput.value.trim() || 'recortadas_700x600').replace(
+      (outputSubfolderInput.value.trim() || 'recortadas_600x700').replace(
         /[<>:"/\\|?*\x00-\x1f]+/g,
         '_'
-      ) || 'recortadas_700x600';
+      ) || 'recortadas_600x700';
 
     try {
       setProgress(true, `Guardando en ${subName}/…`, 40);
@@ -697,7 +697,7 @@ async function saveAllCropped() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         folder: state.folder,
-        outputSubfolder: outputSubfolderInput.value.trim() || 'recortadas_700x600',
+        outputSubfolder: outputSubfolderInput.value.trim() || 'recortadas_600x700',
         items: state.items.map((item) => ({
           filename: item.filename,
           dataUrl: item.dataUrl,
@@ -714,7 +714,7 @@ async function saveAllCropped() {
     setProgress(false);
     updateSummary();
     setStatus(
-      `¡Guardadas ${data.savedCount} fotos de 700×600 px en ${data.outputFolder}!`,
+      `¡Guardadas ${data.savedCount} fotos de 600×700 px en ${data.outputFolder}!`,
       'success'
     );
     showToast(`✓ ${data.savedCount} fotos guardadas`);
@@ -1014,7 +1014,7 @@ browseBtn.addEventListener('click', async () => {
     try {
       const dirHandle = await window.showDirectoryPicker({ mode: 'readwrite' });
       state.dirHandle = dirHandle;
-      const ignoredSub = outputSubfolderInput.value.trim() || 'recortadas_700x600';
+      const ignoredSub = outputSubfolderInput.value.trim() || 'recortadas_600x700';
       const files = await collectFilesFromDirHandle(
         dirHandle,
         recursiveCheck.checked,

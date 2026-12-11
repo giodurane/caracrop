@@ -1,6 +1,6 @@
 /**
  * Minimal zero-dependency ZIP builder (STORE method, ideal for already-compressed JPEGs).
- * Runs 100% client-side to export a batch of 700x600 JPEGs as a single .zip file.
+ * Runs 100% client-side to export a batch of 600x700 JPEGs as a single .zip file.
  */
 
 const CRC_TABLE = (() => {

@@ -672,7 +672,7 @@ select:focus {
 .card-preview-wrap {
   position: relative;
   width: 100%;
-  aspect-ratio: 7 / 6;
+  aspect-ratio: 6 / 7;
   background: #10141f;
   overflow: hidden;
   cursor: pointer;
@@ -848,7 +848,7 @@ select:focus {
 
 .crop-viewport {
   position: relative;
-  width: 490px;
+  width: 360px;
   height: 420px;
   max-width: 100%;
   overflow: hidden;
